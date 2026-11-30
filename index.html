@@ -78,6 +78,15 @@
   .chips { display: flex; gap: 4px; margin-bottom: 7px; }
   .chips button { flex: 1; height: 24px; border-radius: 12px; border: 1.5px solid var(--line); background: none; font-size: 11px; }
   .chips button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #listen { position: fixed; inset: 0; background: rgba(15,13,11,.94); display: none; flex-direction: column;
+    align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 0 16px; }
+  #listen.on { display: flex; }
+  #mic { width: 64px; height: 64px; border-radius: 50%; background: var(--accent); display: flex; align-items: center;
+    justify-content: center; font-size: 28px; }
+  #listen.rec #mic { animation: pulse 1.1s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.12); opacity: .75; } }
+  #listenText { font-size: 13px; font-weight: 650; } #listenSub { color: var(--dim); font-size: 10.5px; }
+  .speak { border: 0; background: var(--card); color: var(--text); border-radius: 12px; padding: 3px 9px; font-size: 10.5px; font-weight: 650; }
   #toast { position: fixed; left: 8px; right: 8px; bottom: 8px; padding: 6px 8px; border-radius: 8px; background: #2e2720;
     font-size: 11px; text-align: center; opacity: 0; transition: opacity .2s; pointer-events: none; }
   #toast.on { opacity: 1; }
@@ -128,24 +137,24 @@
 
 <div class="sheet" id="adder">
   <input id="addText" maxlength="140" placeholder="New to-do" autocomplete="off" enterkeyhint="done">
-  <div class="chips" id="chips">
-    <button data-due="" class="on">No date</button><button data-due="0">Today</button><button data-due="1">Tomorrow</button>
-  </div>
+  <div class="chips" id="chips"></div>
   <div class="btns"><button class="primary" id="addSave">Add</button><button id="addCancel">Cancel</button></div>
-  <div class="hint">wheel picks the date &middot; side button adds</div>
+  <div class="hint">wheel picks the date &middot; side button adds &middot; hold to say it again</div>
 </div>
+<div id="listen"><div id="mic">&#127897;</div><div id="listenText">Listening&hellip;</div>
+  <div id="listenSub">Say your to-do, then let go</div></div>
 <div id="toast"></div>
 
 <script>
 "use strict";
-const VERSION = "1.1";
+const VERSION = "1.2";
 const TABS = ["today", "todo", "news"];
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 let tab = "today", settings = null, todos = [], feed = {}, busy = false;
-let cursor = -1, sheet = null, adding = false, dueSel = 0;
+let cursor = -1, sheet = null, adding = false, dueSel = 0, chipList = [];
 
 // ---------------------------------------------------------------- storage
 // On the r1: creationStorage (secure store when available; values must be base64).
@@ -299,7 +308,7 @@ function renderToday() {
     return;
   }
   const w = feed.weather, tr = feed.traffic, now = new Date();
-  let h = `<div class="row meta" style="padding:0 2px 5px"><span>${now.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}</span><span>${esc(ago(feed.at))}</span></div>`;
+  let h = `<div class="row meta" style="padding:0 2px 5px"><span>${now.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}</span><button class="speak" data-speak="1">&#128266; Read it</button></div>`;
   for (const a of feed.alerts || []) h += `<div class="card alert"><div class="label">${esc(a.event)}</div>${esc(a.headline || "")}</div>`;
   if (w) h += `<div class="card"><div class="label">Weather${settings.n ? " &middot; " + esc(settings.n) : ""}</div>
       <div class="row"><span class="big">${esc(w.now)}</span><span class="meta" style="text-align:right">H ${esc(w.hi)} &middot; L ${esc(w.lo)}<br>rain ${w.rain}%</span></div>
@@ -338,7 +347,7 @@ function renderTodo() {
         <div><div class="t">${esc(t.text)}</div>${t.due && !t.done ? `<div class="meta">${esc(dueText(t.due))}</div>` : ""}</div></div>`;
     }
   });
-  if (!openTodos().length && !shownDone) h += `<div class="empty">Nothing to do.<br><span class="meta">Turn the wheel, then press the side button to add one.</span></div>`;
+  if (!openTodos().length && !shownDone) h += `<div class="empty">Nothing to do.<br><span class="meta">Hold the side button and say a to-do.</span></div>`;
   $("todo").innerHTML = h;
   const n = openTodos().filter((t) => dueClass(t.due)).length;
   $("dueCount").hidden = !n; $("dueCount").textContent = n;
@@ -380,7 +389,7 @@ function pressSheet(i) { const b = sheet.buttons[i]; closeSheet(); if (b.fn) b.f
 function activateRow(i) {
   const row = rows()[i]; if (!row) return;
   cursor = i; renderTodo();
-  if (row.type === "add") return openAdder();
+  if (row.type === "add") return openAdder("", "", false);
   if (row.type === "clear") return openSheet(`Clear ${row.n} finished item${row.n > 1 ? "s" : ""}?`, [
     { label: "Clear", cls: "danger", fn: () => { todos = todos.filter((t) => !t.done); cursor = 0; saveTodos(); } },
     { label: "Back" }]);
@@ -390,21 +399,31 @@ function activateRow(i) {
   else openSheet(label, [{ label: "Done", cls: "primary", fn: () => { t.done = true; t.doneAt = Date.now(); saveTodos(); toast("Nice, done"); } }, del, { label: "Back" }]);
 }
 
-function openAdder() {
-  adding = true; dueSel = 0; paintChips(); $("addText").value = "";
-  $("adder").classList.add("on"); setTimeout(() => $("addText").focus(), 200);
+function makeChips(extra) {
+  chipList = [{ label: "No date", due: "" }, { label: "Today", due: dayISO(0) }, { label: "Tomorrow", due: dayISO(1) }];
+  if (extra && !chipList.some((c) => c.due === extra)) {
+    const [y, m, d] = extra.split("-").map(Number);
+    chipList.push({ label: new Date(y, m - 1, d).toLocaleDateString("en-US", { weekday: "short", month: "numeric", day: "numeric" }), due: extra });
+  }
+  $("chips").innerHTML = chipList.map((c, i) => `<button data-due="${i}">${esc(c.label)}</button>`).join("");
+}
+function openAdder(text, due, viaVoice) {
+  adding = true; makeChips(due); dueSel = Math.max(0, chipList.findIndex((c) => c.due === (due || "")));
+  paintChips(); $("addText").value = text || "";
+  $("adder").classList.add("on");
+  if (!viaVoice) setTimeout(() => $("addText").focus(), 200); // keyboard only when typing
 }
 function closeAdder() { adding = false; $("adder").classList.remove("on"); $("addText").blur(); }
 function paintChips() { document.querySelectorAll("#chips button").forEach((b, i) => b.classList.toggle("on", i === dueSel)); }
 function saveAdder() {
   const text = $("addText").value; if (!text.trim()) return toast("Type something first");
-  const plus = document.querySelectorAll("#chips button")[dueSel].dataset.due;
-  closeAdder(); addTodo(text, plus === "" ? "" : dayISO(Number(plus)));
+  const due = chipList[dueSel].due;
+  closeAdder(); addTodo(text, due);
 }
 
 // ---------------------------------------------------------------- touch
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-tab],[data-go],[data-row],[data-sb],[data-due],[data-u],[data-gear],#refresh,#gear,#addSave,#addCancel,#useLoc,#useLoc2,#setSave,#setClose,#keyClear");
+  const t = e.target.closest("[data-tab],[data-go],[data-row],[data-sb],[data-due],[data-u],[data-gear],[data-speak],#refresh,#gear,#addSave,#addCancel,#useLoc,#useLoc2,#setSave,#setClose,#keyClear");
   if (!t) return;
   if (t.id === "refresh") return loadAll(true);
   if (t.id === "addSave") return saveAdder();
@@ -417,7 +436,8 @@ document.addEventListener("click", (e) => {
   if (t.dataset.gear) return openSettings();
   if (t.dataset.u) { unitSel = t.dataset.u; return paintUnits(); }
   if (t.dataset.sb) return pressSheet(Number(t.dataset.sb));
-  if (t.dataset.due !== undefined) { dueSel = [...t.parentNode.children].indexOf(t); return paintChips(); }
+  if (t.dataset.due !== undefined) { dueSel = Number(t.dataset.due); return paintChips(); }
+  if (t.dataset.speak) return readAloud();
   if (t.dataset.tab) return showTab(t.dataset.tab);
   if (t.dataset.go) return showTab(t.dataset.go);
   if (t.dataset.row) return activateRow(Number(t.dataset.row));
@@ -426,7 +446,7 @@ $("addText").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.pre
 
 // ---------------------------------------------------------------- r1 hardware
 function wheel(dir) {
-  if (adding) { dueSel = Math.max(0, Math.min(2, dueSel + dir)); return paintChips(); }
+  if (adding) { dueSel = Math.max(0, Math.min(chipList.length - 1, dueSel + dir)); return paintChips(); }
   if (sheet) { sheet.sel = (sheet.sel + dir + sheet.buttons.length) % sheet.buttons.length; return paintSheet(); }
   if (tab === "todo") { cursor = Math.max(0, Math.min(rows().length - 1, cursor + dir)); return renderTodo(); }
   $("main").scrollBy({ top: dir * 48, behavior: "smooth" });
@@ -451,7 +471,7 @@ function doubleClick() {
   showTab(TABS[(TABS.indexOf(tab) + 1) % TABS.length]);
 }
 
-// hold the side button: the r1 reads your debrief out loud
+// read-aloud (button on the Today tab)
 function spoken() {
   const w = feed.weather, r = (feed.traffic || [])[0], open = openTodos();
   const L = [new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })];
@@ -463,15 +483,66 @@ function spoken() {
   if (feed.tech) L.push("Tech: " + feed.tech.slice(0, 2).map((t) => t.title).join(" | "));
   return L.join("\n");
 }
-window.addEventListener("longPressStart", () => {
+function readAloud() {
   if (!window.PluginMessageHandler) return toast("Read-aloud works on the r1");
   PluginMessageHandler.postMessage(JSON.stringify({
     message: "Read me this daily debrief as a short, friendly spoken briefing, under a minute. " +
              "Put news in your own words.\n\n" + spoken(),
     useLLM: true, wantsR1Response: true }));
   toast("Reading it out loud…");
+}
+
+// ---------------------------------------------------------------- voice to-dos: hold the side button and talk
+// The r1 records and transcribes on the device (CreationVoiceHandler), then sends us the text.
+let listening = false, sttTimer = null;
+function showListen(mode, text, sub) {
+  $("listen").className = "on" + (mode === "rec" ? " rec" : "");
+  $("listenText").textContent = text; $("listenSub").textContent = sub || "";
+}
+function hideListen() { $("listen").className = ""; }
+window.addEventListener("longPressStart", () => {
+  if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+  if (sheet) closeSheet();
+  if (!window.CreationVoiceHandler) { toast("Voice works on the r1. Type it here instead.", 2600); if (!adding) openAdder("", "", false); return; }
+  listening = true; clearTimeout(sttTimer);
+  try { CreationVoiceHandler.postMessage("start"); } catch (e) { listening = false; return toast("Couldn't start the mic"); }
+  showListen("rec", "Listening…", "Say your to-do, then let go");
 });
-window.onPluginMessage = () => {};
+window.addEventListener("longPressEnd", () => {
+  if (!listening) return;
+  listening = false;
+  try { CreationVoiceHandler.postMessage("stop"); } catch (e) {}
+  showListen("wait", "Got it…", "");
+  sttTimer = setTimeout(() => { hideListen(); toast("Didn't catch that. Hold and try again.", 2600); }, 9000);
+});
+window.onPluginMessage = (data) => {
+  if (!data || data.type !== "sttEnded") return; // read-aloud replies are spoken by the r1 itself
+  clearTimeout(sttTimer); hideListen();
+  const heard = String(data.transcript || "").trim();
+  if (!heard) return toast("Didn't hear anything. Hold and try again.", 2600);
+  const { text, due } = parseSpoken(heard);
+  if (tab !== "todo") showTab("todo");
+  openAdder(text, due, true);
+};
+
+// "remind me to call the plumber tomorrow" -> "Call the plumber", due tomorrow
+const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+function parseSpoken(said) {
+  let t = said.replace(/[.!?]+$/, "").trim(), due = "";
+  const when = /\s*,?\s*\b(?:due |by |on |for |this |next )*(today|tonight|tomorrow|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b\s*/i;
+  const m = t.match(when);
+  if (m) {
+    const w = m[1].toLowerCase();
+    if (w === "today" || w === "tonight") due = dayISO(0);
+    else if (w === "tomorrow") due = dayISO(1);
+    else { const diff = (DAYS.indexOf(w) - new Date().getDay() + 7) % 7; due = dayISO(diff === 0 ? 7 : diff); }
+    t = (t.slice(0, m.index) + " " + t.slice(m.index + m[0].length)).replace(/\s+/g, " ").trim();
+  }
+  t = t.replace(/^(?:please\s+)?(?:add|new to-?do|to-?do|remind me to|i need to|i have to|i've got to|i gotta|don't forget to)\s*[:,]?\s*/i, "")
+       .replace(/\s+(?:to|on) (?:my|the) (?:to-?do )?list$/i, "").trim();
+  t = t.charAt(0).toUpperCase() + t.slice(1);
+  return { text: t || said, due };
+}
 
 // desktop testing: arrow keys = wheel, Enter/space = side button
 document.addEventListener("keydown", (e) => {

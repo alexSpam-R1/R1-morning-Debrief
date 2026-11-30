@@ -24,4 +24,5 @@ Wikipedia, Hacker News and (optionally, with your own key) TomTom.
 | Scroll wheel | Scroll, or move between to-dos on the To-do tab |
 | Side button | Choose the highlighted to-do, or go to the next tab |
 | Side button twice | Next tab |
-| Hold side button | The r1 reads your debrief out loud |
+| Hold side button | Say a to-do ("call the plumber tomorrow"), let go, then press once to add it |
+| 🔊 Read it (Today tab) | The r1 reads your debrief out loud |
