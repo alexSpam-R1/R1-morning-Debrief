@@ -147,7 +147,7 @@
 
 <script>
 "use strict";
-const VERSION = "1.3";
+const VERSION = "1.4";
 const TABS = ["today", "todo", "news"];
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
@@ -533,6 +533,18 @@ function r1Voice(text) {
     setTimeout(() => { if (readPending) { readPending = 0; toast("The r1 didn't answer. Tap Read it again?", 3500); } }, 20000);
   } catch (e) { toast("r1 voice error: " + (e && e.message || e), 4000); }
 }
+// show what the r1 sent back, so we can see why it stayed quiet
+function replyText(d) {
+  let v = d.message != null ? d.message : d.data != null ? d.data : d;
+  if (typeof v === "string") { try { const j = JSON.parse(v); v = j.message || j.text || j.data || v; } catch (e) {} }
+  return typeof v === "string" ? v : JSON.stringify(v);
+}
+function showReply(d) {
+  const keys = d && typeof d === "object" ? Object.keys(d).join(", ") : typeof d;
+  openSheet(`<div class="label">The r1 answered (fields: ${esc(keys)})</div>
+    <div style="max-height:62px;overflow:hidden;font-size:11px">${esc(String(replyText(d)).slice(0, 300))}</div>`,
+    [{ label: "OK", cls: "primary" }]);
+}
 async function readAloud() {
   const now = Date.now(); if (now - lastSpeakTap < 700) return; lastSpeakTap = now; // touch + click fire twice
   if (speakingNow && window.speechSynthesis) { speechSynthesis.cancel(); speakingNow = false; return toast("Stopped"); }
@@ -568,7 +580,7 @@ window.addEventListener("longPressEnd", () => {
 window.onPluginMessage = (data) => {
   if (!data) return;
   if (data.type !== "sttEnded") { // reply to a read-aloud request; the r1 should speak it itself
-    if (readPending) { readPending = 0; toast("The r1 answered. If you heard nothing, check its volume.", 3500); }
+    if (readPending) { readPending = 0; showReply(data); }
     return;
   }
   clearTimeout(sttTimer); hideListen();
