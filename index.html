@@ -147,7 +147,7 @@
 
 <script>
 "use strict";
-const VERSION = "1.2";
+const VERSION = "1.3";
 const TABS = ["today", "todo", "news"];
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
@@ -442,6 +442,7 @@ document.addEventListener("click", (e) => {
   if (t.dataset.go) return showTab(t.dataset.go);
   if (t.dataset.row) return activateRow(Number(t.dataset.row));
 });
+document.addEventListener("touchend", (e) => { if (e.target.closest("[data-speak]")) { e.preventDefault(); readAloud(); } }, { passive: false });
 $("addText").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveAdder(); } e.stopPropagation(); });
 
 // ---------------------------------------------------------------- r1 hardware
@@ -483,13 +484,62 @@ function spoken() {
   if (feed.tech) L.push("Tech: " + feed.tech.slice(0, 2).map((t) => t.title).join(" | "));
   return L.join("\n");
 }
-function readAloud() {
-  if (!window.PluginMessageHandler) return toast("Read-aloud works on the r1");
-  PluginMessageHandler.postMessage(JSON.stringify({
-    message: "Read me this daily debrief as a short, friendly spoken briefing, under a minute. " +
-             "Put news in your own words.\n\n" + spoken(),
-    useLLM: true, wantsR1Response: true }));
-  toast("Reading it out loud…");
+// Two ways to talk: 1) the web view's own voice (word for word, no AI), if this r1 has one;
+// 2) otherwise the r1's assistant voice. Every step shows a message, so you can see where it stops.
+let speakingNow = false, readPending = 0, lastSpeakTap = 0;
+function speakText() { // short, plain sentences read well and keep the request small
+  const w = feed.weather, r = (feed.traffic || [])[0], open = openTodos();
+  const L = ["Good " + (new Date().getHours() < 12 ? "morning" : new Date().getHours() < 17 ? "afternoon" : "evening") + ". It's " +
+    new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" }) + "."];
+  if (w) L.push(`It's ${w.now.replace("°F", " degrees").replace("°C", " degrees")} and ${w.sky.toLowerCase()}. High of ${w.hi.replace("°", "")}, low of ${w.lo.replace("°", "")}, with a ${w.rain} percent chance of rain.`);
+  for (const a of (feed.alerts || []).slice(0, 1)) L.push(`Weather alert: ${a.event}.`);
+  if (r && settings && settings.d) L.push(`The drive to ${settings.d.n || "work"} is ${r.min} minutes, with ${r.level} traffic.`);
+  L.push(open.length ? `You have ${open.length} thing${open.length > 1 ? "s" : ""} to do. ` + open.slice(0, 4).map((t) => t.text + (t.due ? ", " + dueText(t.due) : "")).join(". ") + "."
+                     : "Your to-do list is clear.");
+  if (feed.world && feed.world.news[0]) L.push("In the news: " + feed.world.news[0]);
+  if (feed.tech && feed.tech[0]) L.push("In tech: " + feed.tech[0].title + ".");
+  return L.join(" ");
+}
+function webVoice(text) { // resolves true if the web view actually starts talking
+  return new Promise((done) => {
+    const ss = window.speechSynthesis;
+    if (!ss || !window.SpeechSynthesisUtterance) return done(false);
+    const go = () => {
+      const voices = ss.getVoices() || [];
+      if (!voices.length) return done(false);
+      const u = new SpeechSynthesisUtterance(text);
+      u.voice = voices.find((v) => /^en[-_]US/i.test(v.lang)) || voices.find((v) => /^en/i.test(v.lang)) || voices[0];
+      u.rate = 1.02;
+      let started = false;
+      u.onstart = () => { started = true; speakingNow = true; };
+      u.onend = u.onerror = () => { speakingNow = false; };
+      ss.cancel(); ss.speak(u);
+      setTimeout(() => { if (!started) { ss.cancel(); done(false); } else done(true); }, 1500);
+    };
+    if ((ss.getVoices() || []).length) return go();
+    let waited = false;
+    ss.onvoiceschanged = () => { if (!waited) { waited = true; go(); } };
+    setTimeout(() => { if (!waited) { waited = true; go(); } }, 900);
+  });
+}
+function r1Voice(text) {
+  if (!window.PluginMessageHandler) { toast("This device has no voice to read with", 3000); return; }
+  try {
+    PluginMessageHandler.postMessage(JSON.stringify({
+      message: "Read the following out loud to me exactly as written. Don't add anything.\n\n" + text,
+      useLLM: true, wantsR1Response: true }));
+    readPending = Date.now();
+    toast("Sent to the r1 voice…", 4000);
+    setTimeout(() => { if (readPending) { readPending = 0; toast("The r1 didn't answer. Tap Read it again?", 3500); } }, 20000);
+  } catch (e) { toast("r1 voice error: " + (e && e.message || e), 4000); }
+}
+async function readAloud() {
+  const now = Date.now(); if (now - lastSpeakTap < 700) return; lastSpeakTap = now; // touch + click fire twice
+  if (speakingNow && window.speechSynthesis) { speechSynthesis.cancel(); speakingNow = false; return toast("Stopped"); }
+  toast("Getting it ready…");
+  const text = speakText();
+  if (await webVoice(text)) return toast("Reading… tap Read it to stop", 2500);
+  r1Voice(text);
 }
 
 // ---------------------------------------------------------------- voice to-dos: hold the side button and talk
@@ -516,7 +566,11 @@ window.addEventListener("longPressEnd", () => {
   sttTimer = setTimeout(() => { hideListen(); toast("Didn't catch that. Hold and try again.", 2600); }, 9000);
 });
 window.onPluginMessage = (data) => {
-  if (!data || data.type !== "sttEnded") return; // read-aloud replies are spoken by the r1 itself
+  if (!data) return;
+  if (data.type !== "sttEnded") { // reply to a read-aloud request; the r1 should speak it itself
+    if (readPending) { readPending = 0; toast("The r1 answered. If you heard nothing, check its volume.", 3500); }
+    return;
+  }
   clearTimeout(sttTimer); hideListen();
   const heard = String(data.transcript || "").trim();
   if (!heard) return toast("Didn't hear anything. Hold and try again.", 2600);
